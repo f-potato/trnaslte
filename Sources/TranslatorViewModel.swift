@@ -10,6 +10,10 @@ final class TranslatorViewModel: ObservableObject {
     @Published var frozenImage: UIImage?
     @Published var status: String = "준비 중…"
     @Published var config: TranslationSession.Configuration?
+    @Published var perf: String = ""          // 속도 표시 (인식 ms / 번역 ms)
+
+    private var lastOcrMs = 0
+    private var lastTrMs = 0
 
     let camera = CameraController()
 
@@ -21,8 +25,8 @@ final class TranslatorViewModel: ObservableObject {
     var isFrozen: Bool { frozenImage != nil }
 
     init() {
-        camera.onResult = { [weak self] items, size, frame in
-            Task { @MainActor in self?.handle(items: items, size: size, frame: frame) }
+        camera.onResult = { [weak self] items, size, frame, ms in
+            Task { @MainActor in self?.handle(items: items, size: size, frame: frame, ocrMs: ms) }
         }
         camera.onError = { [weak self] message in
             Task { @MainActor in self?.status = message }
@@ -58,7 +62,10 @@ final class TranslatorViewModel: ObservableObject {
         for await batch in stream {
             let requests = batch.map { TranslationSession.Request(sourceText: $0, clientIdentifier: $0) }
             do {
+                let t0 = Date()
                 let responses = try await session.translations(from: requests)
+                lastTrMs = Int(Date().timeIntervalSince(t0) * 1000)
+                updatePerf()
                 for r in responses {
                     translations[r.clientIdentifier ?? r.sourceText] = r.targetText
                 }
@@ -70,8 +77,30 @@ final class TranslatorViewModel: ObservableObject {
         }
     }
 
-    private func handle(items newItems: [OCRItem], size: CGSize, frame: CIImage) {
+    private func updatePerf() {
+        perf = "인식 \(lastOcrMs)ms · 번역 \(lastTrMs)ms"
+    }
+
+    private func handle(items rawItems: [OCRItem], size: CGSize, frame: CIImage, ocrMs: Int) {
         guard !isFrozen else { return }
+        lastOcrMs = ocrMs
+        updatePerf()
+
+        // 새로 인식된 문장이 아직 번역 전이면, 같은 자리에 있던 이전 번역을 임시로 보여준다
+        let previous = items
+        let newItems = rawItems.map { item -> OCRItem in
+            guard translations[item.text] == nil else { return item }
+            var copy = item
+            let best = previous
+                .map { ($0, overlap($0.rect, item.rect)) }
+                .filter { $0.1 > 0.3 }
+                .max { $0.1 < $1.1 }
+            if let prev = best?.0 {
+                copy.fallback = translations[prev.text] ?? prev.fallback
+            }
+            return copy
+        }
+
         items = newItems
         imageSize = size
         lastFrame = frame
@@ -81,6 +110,14 @@ final class TranslatorViewModel: ObservableObject {
         guard !need.isEmpty else { return }
         pending.formUnion(need)
         continuation.yield(Array(need))
+    }
+
+    /// 두 박스가 겹치는 정도 (IoU, 0~1)
+    private func overlap(_ a: CGRect, _ b: CGRect) -> CGFloat {
+        let i = a.intersection(b)
+        guard !i.isNull, i.width > 0, i.height > 0 else { return 0 }
+        let inter = i.width * i.height
+        return inter / (a.width * a.height + b.width * b.height - inter)
     }
 
     /// 화면 고정 ↔ 실시간 전환. 고정 중에는 카메라를 꺼서 배터리를 아낀다.

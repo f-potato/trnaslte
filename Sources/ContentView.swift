@@ -39,6 +39,13 @@ struct ContentView: View {
                         .padding(.top, 8)
                 }
                 Spacer()
+                if !vm.perf.isEmpty {
+                    Text(vm.perf)
+                        .font(.caption2.monospacedDigit())
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(.black.opacity(0.5), in: Capsule())
+                        .foregroundStyle(.white.opacity(0.85))
+                }
                 controls
             }
             .padding()
@@ -90,7 +97,7 @@ struct OverlayView: View {
     var body: some View {
         ZStack {
             ForEach(items) { item in
-                if let text = translations[item.text] {
+                if let text = translations[item.text] ?? item.fallback {
                     let r = mapRect(item.rect)
                     Text(text)
                         .font(.system(size: max(10, r.height * 0.75), weight: .semibold))
